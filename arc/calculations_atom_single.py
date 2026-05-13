@@ -711,9 +711,9 @@ class StarkMap:
             maxL (int): *maximal* value of orbital angular momentum for the
                 states to be included in the basis for calculation
             Bz (float): optional, magnetic field directed along z-axis in
-                units of Tesla. Calculation will be correct only for weak
-                magnetic fields, where paramagnetic term is much stronger
-                then diamagnetic term. Diamagnetic term is neglected.
+                units of Tesla. The linear Zeeman interaction is included
+                within the chosen fine-structure basis. Diamagnetic term is
+                neglected.
             progressOutput (:obj:`bool`, optional): if True prints the
                 progress of calculation; Set to false by default.
             debugOutput (:obj:`bool`, optional): if True prints additional
@@ -801,19 +801,46 @@ class StarkMap:
                 * C_e
                 / C_h
                 * 1e-9
-                + self.atom.getZeemanEnergyShift(
-                    states[ii][1],
-                    states[ii][2],
-                    states[ii][3],
-                    self.Bz,
-                    s=self.s,
-                )
-                / C_h
-                * 1.0e-9
             )
+            if self.Bz != 0:
+                self.mat1[ii][ii] += (
+                    self.atom.getZeemanMatrixElement(
+                        states[ii][1],
+                        states[ii][2],
+                        states[ii][3],
+                        states[ii][2],
+                        states[ii][3],
+                        self.Bz,
+                        s=self.s,
+                    )
+                    / C_h
+                    * 1.0e-9
+                )
             # add off-diagonal element
 
             for jj in xrange(ii + 1, dimension):
+                if (
+                    self.Bz != 0
+                    and states[ii][0] == states[jj][0]
+                    and states[ii][1] == states[jj][1]
+                    and abs(states[ii][3] - states[jj][3]) < 0.1
+                ):
+                    zeemanCoupling = (
+                        self.atom.getZeemanMatrixElement(
+                            states[ii][1],
+                            states[ii][2],
+                            states[ii][3],
+                            states[jj][2],
+                            states[jj][3],
+                            self.Bz,
+                            s=self.s,
+                        )
+                        / C_h
+                        * 1.0e-9
+                    )
+                    self.mat1[jj][ii] = zeemanCoupling
+                    self.mat1[ii][jj] = zeemanCoupling
+
                 coupling = (
                     self._eFieldCouplingDivE(
                         states[ii][0],
@@ -3434,9 +3461,9 @@ class StarkBasisGenerator:
                 states to be included in the basis for calculation
                 If not provided, `basisStates` must be provided.
             Bz (float, optional): magnetic field directed along z-axis in
-                units of Tesla. Calculation will be correct only for weak
-                magnetic fields, where paramagnetic term is much stronger
-                then diamagnetic term. Diamagnetic term is neglected.
+                units of Tesla. The linear Zeeman interaction is included
+                within the chosen fine-structure basis. Diamagnetic term is
+                neglected.
             edN (int, optional): Limits the basis
                 to electric dipole transitions of the provided photon number.
                 Default of 0 means include all states. Setting to 1 means
@@ -3601,6 +3628,7 @@ class StarkBasisGenerator:
         indexOfCoupledState = self.indexOfCoupledState
 
         self.bareEnergies = np.zeros((dimension), dtype=np.double)
+        self.H = np.zeros((dimension, dimension), dtype=np.double)
         self.V = np.zeros((dimension, dimension), dtype=np.double)
 
         if progressOutput:
@@ -3619,17 +3647,44 @@ class StarkBasisGenerator:
                 )
                 * C_e
                 / C_h
-                + self.atom.getZeemanEnergyShift(
-                    states[ii][1],
-                    states[ii][2],
-                    states[ii][3],
-                    self.Bz,
-                    s=self.s,
-                )
-                / C_h
             )
+            if self.Bz != 0:
+                self.bareEnergies[ii] += (
+                    self.atom.getZeemanMatrixElement(
+                        states[ii][1],
+                        states[ii][2],
+                        states[ii][3],
+                        states[ii][2],
+                        states[ii][3],
+                        self.Bz,
+                        s=self.s,
+                    )
+                    / C_h
+                )
+            self.H[ii][ii] = self.bareEnergies[ii]
             # add off-diagonal element
             for jj in range(ii + 1, dimension):
+                if (
+                    self.Bz != 0
+                    and states[ii][0] == states[jj][0]
+                    and states[ii][1] == states[jj][1]
+                    and abs(states[ii][3] - states[jj][3]) < 0.1
+                ):
+                    zeemanCoupling = (
+                        self.atom.getZeemanMatrixElement(
+                            states[ii][1],
+                            states[ii][2],
+                            states[ii][3],
+                            states[jj][2],
+                            states[jj][3],
+                            self.Bz,
+                            s=self.s,
+                        )
+                        / C_h
+                    )
+                    self.H[jj][ii] = zeemanCoupling
+                    self.H[ii][jj] = zeemanCoupling
+
                 coupling = (
                     0.5
                     * self._eFieldCouplingDivE(
@@ -3648,12 +3703,10 @@ class StarkBasisGenerator:
                 self.V[jj][ii] = coupling
                 self.V[ii][jj] = coupling
 
-        self.H = np.diag(self.bareEnergies)
-
         if progressOutput:
             print("\nEnergies and Couplings Generated")
         if debugOutput:
-            print(np.diag(self.bareEnergies) + self.V)
+            print(self.H + self.V)
 
         # save info about target state
         self.targetEnergy = self.bareEnergies[indexOfCoupledState]
@@ -3799,10 +3852,10 @@ class ShirleyMethod(StarkBasisGenerator):
         """
         Create the Shirley time-independent Floquet Hamiltonian.
 
-        Uses :obj:`~StarkBasisGenerator.bareEnergies` and
+        Uses :obj:`~StarkBasisGenerator.H` and
         :obj:`~StarkBasisGenerator.V` from :class:`StarkBasisGenerator` to build.
         Matrix is stored in three parts.
-        First part is diagonal electric-field independent part stored in :obj:`H0`,
+        First part is electric-field independent part stored in :obj:`H0`,
         while the second part :obj:`B` corresponds to off-diagonal elements
         that are propotional to electric field amplitude.
         The third part is the diagonal Floquet expansion proportional
@@ -3831,7 +3884,7 @@ class ShirleyMethod(StarkBasisGenerator):
 
         # create the sparse building blocks for the Floquet Hamiltonian
         # ensure everything is converted to csr format for efficient math
-        self.H0 = sp.diags(np.tile(self.bareEnergies, 2 * fn + 1)).tocsr()
+        self.H0 = sp.block_diag([self.H for _ in range(2 * fn + 1)]).tocsr()
         self.dT = sp.block_diag(
             [
                 sp.diags([i], 0, shape=(dimension, dimension))
